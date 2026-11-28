@@ -14,3 +14,10 @@ dist/
 backups/
 work/
 vendor-stub/
+
+# personal notes: only force-added files are tracked
+notes/
+
+# compiled renderer artifacts
+runtime/fbui/fbclock
+runtime/fbui/fbprobe
