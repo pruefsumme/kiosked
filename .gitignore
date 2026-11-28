@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+
+# local dumps and device blobs
+*.img
+*.bin
+*.cpio
+*.cpio.gz
+*.tar.gz
+backups/
+work/
+vendor-stub/

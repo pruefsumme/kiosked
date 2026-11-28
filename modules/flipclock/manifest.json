@@ -1,0 +1,5 @@
+{
+  "name": "HTC Flip Clock",
+  "slot": "fullscreen",
+  "entry": "Main.qml"
+}

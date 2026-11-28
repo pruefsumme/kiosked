@@ -1,0 +1,26 @@
+# Imported by init.rc to hand off boot and root installs to /data/kiosked
+
+on boot
+    mkdir /data/kiosked 0755 root root
+    setprop sys.usb.config mtp,adb
+    start adbd
+    start kiosked_boot
+
+on property:debug.kiosked.install=1
+    setprop debug.kiosked.install 0
+    start kiosked_install
+
+service kiosked_boot /system/bin/sh /data/kiosked/boot.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:init:s0
+    oneshot
+
+service kiosked_install /system/bin/sh /data/local/tmp/kiosked-install.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:init:s0
+    disabled
+    oneshot
