@@ -1,23 +1,42 @@
-# Imported by init.rc to hand off boot and root installs to /data/kiosked
+# Imported by init.rc. Kiosk framebuffer shell.
+
+on post-fs-data
+    mkdir /data/kiosked 0755 root root
+
+# Never let a saved value hide adb
+on property:persist.sys.usb.config=mtp
+    setprop persist.sys.usb.config mtp,adb
+
+on property:persist.sys.usb.config=mass_storage
+    setprop persist.sys.usb.config mtp,adb
 
 on boot
-    mkdir /data/kiosked 0755 root root
+    setprop persist.sys.usb.config mtp,adb
     setprop sys.usb.config mtp,adb
     start adbd
+
+# Disarm any stale kiosked auto-start flag left on /data
+on property:persist.kiosked.enabled=1
+    setprop persist.kiosked.enabled 0
+
+on property:debug.kiosked.start=1
+    setprop debug.kiosked.start 0
     start kiosked_boot
 
-on property:debug.kiosked.install=1
-    setprop debug.kiosked.install 0
-    start kiosked_install
+on property:debug.kiosked.reset=1
+    setprop debug.kiosked.reset 0
+    stop kiosked_boot
+
+# Takes the panel from the framework and draws the clock.
+# class core: this device's init.rc never fires class_start late_start
+# (no framework), but core demonstrably starts (vold/netd run).
+service kiosk_fb /system/bin/sh /sbin/kiosk-fb.sh
+    class core
+    user root
+    group root graphics system
+    seclabel u:r:init:s0
 
 service kiosked_boot /system/bin/sh /data/kiosked/boot.sh
-    class late_start
-    user root
-    group root
-    seclabel u:r:init:s0
-    oneshot
-
-service kiosked_install /system/bin/sh /data/local/tmp/kiosked-install.sh
     class late_start
     user root
     group root

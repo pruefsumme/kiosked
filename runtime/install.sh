@@ -5,11 +5,36 @@
 STAGE=/data/local/tmp/kiosked-stage
 DEST=/data/kiosked
 
+# Refuse to install from an empty stage: a 0-byte busybox/rootfs used to produce
+# a half-populated rootfs that later failed open into a WMT watchdog reset.
+if [ ! -s "$STAGE/ld-musl.so" ] || [ ! -s "$STAGE/busybox" ]; then
+    echo "[install] staged loader/busybox missing or empty; aborting" >&2
+    exit 1
+fi
+if [ ! -s "$STAGE/rootfs.tar.gz" ]; then
+    echo "[install] staged rootfs.tar.gz missing or empty; aborting" >&2
+    exit 1
+fi
+
 chmod 755 "$STAGE/ld-musl.so" "$STAGE/busybox"
 BB="$STAGE/ld-musl.so $STAGE/busybox"
 
+# Drop mounts left by a previous chroot before replacing the tree
+for m in system dev/shm dev/pts dev sys proc; do
+    $BB umount "$DEST/rootfs/$m" 2>/dev/null
+done
+
+$BB mkdir -p "$DEST/rootfs"
+# Wipe the previous tree first: a half-finished install can leave 0-byte files
+# that the new tarball does not overwrite.
+$BB rm -rf "$DEST/rootfs"
 $BB mkdir -p "$DEST/rootfs"
 $BB tar -xzf "$STAGE/rootfs.tar.gz" -C "$DEST/rootfs"
+
+if [ ! -s "$DEST/rootfs/bin/busybox" ]; then
+    echo "[install] extraction failed: rootfs/bin/busybox is empty; aborting" >&2
+    exit 1
+fi
 
 $BB mkdir -p "$DEST/rootfs/etc/kiosked/modules" "$DEST/rootfs/etc/wpa_supplicant"
 
@@ -17,6 +42,10 @@ for f in boot.sh guardian.sh; do
     $BB cp "$STAGE/runtime/$f" "$DEST/$f"
     $BB sed -i 's/\r$//' "$DEST/$f"
     $BB chmod 755 "$DEST/$f"
+    if [ ! -s "$DEST/$f" ]; then
+        echo "[install] copied $f is empty; aborting" >&2
+        exit 1
+    fi
 done
 
 for f in device.conf wifi.sh; do
@@ -24,6 +53,10 @@ for f in device.conf wifi.sh; do
         $BB cp "$STAGE/device/$f" "$DEST/$f"
         $BB sed -i 's/\r$//' "$DEST/$f"
         $BB chmod 755 "$DEST/$f"
+        if [ ! -s "$DEST/$f" ]; then
+            echo "[install] copied $f is empty; aborting" >&2
+            exit 1
+        fi
     fi
 done
 
@@ -41,4 +74,7 @@ fi
 
 echo "nameserver 1.1.1.1" > "$DEST/rootfs/etc/resolv.conf"
 
-start kiosked_boot
+# Ask init to start the boot service (also works from an adb shell)
+setprop debug.kiosked.start 1
+# And keep it enabled across reboots
+setprop persist.kiosked.enabled 1

@@ -46,6 +46,44 @@ def _adb(adb_bin: str, *cmd: str) -> None:
     subprocess.run([adb_bin, *cmd], check=True)
 
 
+def _push(adb_bin: str, local: Path, remote: str) -> None:
+    subprocess.run([adb_bin, "push", str(local), remote], check=True,
+                   stdout=subprocess.DEVNULL)
+
+
+def _remote_nonempty(adb_bin: str, remote: str) -> bool:
+    r = subprocess.run(
+        [adb_bin, "shell", f"[ -s '{remote}' ] && echo yes || echo no"],
+        capture_output=True, text=True,
+    )
+    return "yes" in r.stdout
+
+
+def _require_nonempty(adb_bin: str, *remotes: str) -> None:
+    """Fail loudly if adb reported success but the device got 0-byte files.
+
+    A reset/flaky adbd mid-push can leave empty files; installing from those
+    produced a half-populated rootfs that later tripped the MTK watchdog.
+    """
+    missing = [r for r in remotes if not _remote_nonempty(adb_bin, r)]
+    if missing:
+        raise SystemExit("push verification failed (missing/empty on device):\n  "
+                         + "\n  ".join(missing))
+
+
+def _push_tree(adb_bin: str, local_dir: Path, remote_dir: str) -> list[str]:
+    pushed: list[str] = []
+    for path in sorted(local_dir.rglob("*")):
+        rel = path.relative_to(local_dir).as_posix()
+        remote = f"{remote_dir}/{rel}"
+        if path.is_dir():
+            subprocess.run([adb_bin, "shell", f"mkdir -p '{remote}'"], check=True)
+        else:
+            _push(adb_bin, path, remote)
+            pushed.append(remote)
+    return pushed
+
+
 def cmd_deploy(args: argparse.Namespace) -> None:
     adb = args.adb
     rootfs_tar = Path(args.rootfs).resolve()
@@ -68,18 +106,29 @@ def cmd_deploy(args: argparse.Namespace) -> None:
         (stage / "kiosked-install.sh").write_bytes(install_lf)
 
         remote = "/data/local/tmp/kiosked-stage"
-        _adb(adb, "shell", f"rm -rf {remote} && mkdir -p {remote}")
-        _adb(adb, "push", str(rootfs_tar), f"{remote}/rootfs.tar.gz")
-        _adb(adb, "push", str(stage / "ld-musl.so"), f"{remote}/ld-musl.so")
-        _adb(adb, "push", str(stage / "busybox"), f"{remote}/busybox")
-        _adb(adb, "push", str(runtime_dir), f"{remote}/runtime")
-        _adb(adb, "push", str(dev_dir), f"{remote}/device")
-        _adb(adb, "push", str(modules_dir), f"{remote}/modules")
+        _adb(adb, "shell",
+             f"rm -rf {remote} && mkdir -p {remote}/runtime {remote}/device {remote}/modules")
+        _push(adb, rootfs_tar, f"{remote}/rootfs.tar.gz")
+        _push(adb, stage / "ld-musl.so", f"{remote}/ld-musl.so")
+        _push(adb, stage / "busybox", f"{remote}/busybox")
+        runtime_files = _push_tree(adb, runtime_dir, f"{remote}/runtime")
+        device_files = _push_tree(adb, dev_dir, f"{remote}/device")
+        module_files = _push_tree(adb, modules_dir, f"{remote}/modules")
 
         if args.wpa_conf:
-            _adb(adb, "push", str(Path(args.wpa_conf)), f"{remote}/wpa_supplicant.conf")
+            _push(adb, Path(args.wpa_conf), f"{remote}/wpa_supplicant.conf")
 
-        _adb(adb, "push", str(stage / "kiosked-install.sh"), "/data/local/tmp/kiosked-install.sh")
+        _push(adb, stage / "kiosked-install.sh", "/data/local/tmp/kiosked-install.sh")
+        _require_nonempty(
+            adb,
+            f"{remote}/rootfs.tar.gz",
+            f"{remote}/ld-musl.so",
+            f"{remote}/busybox",
+            "/data/local/tmp/kiosked-install.sh",
+            *runtime_files,
+            *device_files,
+            *module_files,
+        )
         _adb(adb, "shell", "chmod 755 /data/local/tmp/kiosked-install.sh && setprop debug.kiosked.install 1")
         print("triggered kiosked_install on device")
 

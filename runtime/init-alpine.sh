@@ -7,6 +7,14 @@ export HOME=/root
 
 hostname kiosked 2>/dev/null
 
+# Localhost-only root shell reachable via `adb forward tcp:2323 tcp:2323`
+# (the Alpine minirootfs busybox has no telnetd applet, but nc supports -e)
+if command -v nc >/dev/null 2>&1; then
+    nc -lk -s 127.0.0.1 -p 2323 -e /bin/sh 2>/dev/null &
+elif command -v telnetd >/dev/null 2>&1; then
+    telnetd -i 127.0.0.1 -p 2323 -l /bin/sh 2>/dev/null
+fi
+
 # Bring up Wi-Fi if /etc/wpa_supplicant/wpa_supplicant.conf is configured
 if [ -f /etc/wpa_supplicant/wpa_supplicant.conf ] && ip link show wlan0 >/dev/null 2>&1; then
     ip link set wlan0 up

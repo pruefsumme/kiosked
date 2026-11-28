@@ -98,6 +98,14 @@ def patch_boot_bytes(
     if "sbchk/sec_chk.sh" in by_name:
         by_name["sbchk/sec_chk.sh"].data = b"#!/system/bin/sh\nexit 0\n"
 
+    # NOTE: do NOT patch init.usb.rc to force sys.usb.config here.
+    # Verified on hardware (2026-11-29): rewriting the $persist.sys.usb.config
+    # trigger made the mtp,adb rule fire before the USB gadget was ready; init
+    # never re-fires a property trigger, so the gadget never came up and USB
+    # was dead on cold boot. The stock rule plus an explicit
+    # `setprop sys.usb.config mtp,adb` on `on boot` (init.kiosked.rc) is the
+    # correct approach.
+
     rc_hook_bytes = (REPO_ROOT / "runtime" / "init.kiosked.rc").read_bytes().replace(b"\r\n", b"\n")
     if "init.kiosked.rc" in by_name:
         by_name["init.kiosked.rc"].data = rc_hook_bytes
