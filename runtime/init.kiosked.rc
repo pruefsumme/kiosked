@@ -1,4 +1,4 @@
-# Imported by init.rc. Kiosk framebuffer shell.
+# Imported by init.rc. Starts kiosked on every boot and runs the installer.
 
 on post-fs-data
     mkdir /data/kiosked 0755 root root
@@ -15,10 +15,6 @@ on boot
     setprop sys.usb.config mtp,adb
     start adbd
 
-# Disarm any stale kiosked auto-start flag left on /data
-on property:persist.kiosked.enabled=1
-    setprop persist.kiosked.enabled 0
-
 on property:debug.kiosked.start=1
     setprop debug.kiosked.start 0
     start kiosked_boot
@@ -27,17 +23,21 @@ on property:debug.kiosked.reset=1
     setprop debug.kiosked.reset 0
     stop kiosked_boot
 
-# Takes the panel from the framework and draws the clock.
-# class core: this device's init.rc never fires class_start late_start
-# (no framework), but core demonstrably starts (vold/netd run).
-service kiosk_fb /system/bin/sh /sbin/kiosk-fb.sh
+on property:debug.kiosked.install=1
+    setprop debug.kiosked.install 0
+    start kiosked_install
+
+# class core, not late_start: with no Android framework, late_start may never run.
+service kiosked_boot /system/bin/sh /data/kiosked/boot.sh
     class core
     user root
-    group root graphics system
+    group root
     seclabel u:r:init:s0
+    oneshot
 
-service kiosked_boot /system/bin/sh /data/kiosked/boot.sh
-    class late_start
+# Started by `kiosked deploy`. It runs a pushed script as root, so anyone with
+# adb (on this image: anyone with the USB cable) has root.
+service kiosked_install /system/bin/sh /data/local/tmp/kiosked-install.sh
     user root
     group root
     seclabel u:r:init:s0

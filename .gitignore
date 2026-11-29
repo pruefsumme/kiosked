@@ -4,7 +4,15 @@ __pycache__/
 .cache/
 build/
 dist/
-node_modules/
+node_modules
+.pocket/
+
+# add-on themes are their own repositories; kiosked generates the two index files
+views/shell/themes/*/
+!views/shell/themes/daylight/
+views/shell/themes/index.ts
+views/shell/themes/fonts.ts
+
 *.egg-info/
 *.pkb
 wpa_supplicant.conf

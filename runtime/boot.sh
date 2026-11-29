@@ -27,6 +27,21 @@ if ! $BB true >/dev/null 2>&1; then
     exit 0
 fi
 
+# Boot-loop guard: after 3 starts in a row that did not last 2 minutes, sit one
+# out so adb stays usable. The start after that tries again.
+n=$($BB cat "$BASE/boot-attempts" 2>/dev/null)
+if [ "${n:-0}" -ge 3 ]; then
+    echo 0 > "$BASE/boot-attempts"
+    echo "[kiosked] 3 starts in a row failed; staying in adb-safe mode"
+    exit 0
+fi
+echo $((${n:-0} + 1)) > "$BASE/boot-attempts"
+$BB sync
+(sleep 120 && echo 0 > "$BASE/boot-attempts") &
+
+# Per-device panel wake-up, before anything draws
+[ -f "$BASE/display.sh" ] && /system/bin/sh "$BASE/display.sh"
+
 [ -f "$BASE/device.conf" ] && . "$BASE/device.conf"
 if [ -e /data/local/tmp/kiosked-nowifi ]; then
     echo "[kiosked] wifi skipped (kiosked-nowifi)"

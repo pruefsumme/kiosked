@@ -36,7 +36,6 @@ def run(cmd: list[str], cwd: Path | None = None) -> None:
 def ensure_pocketjs(bun: str) -> Path:
     """Clone the pinned PocketJS commit into .cache/pocketjs and apply patches."""
     pin = (HERE / "VERSION").read_text(encoding="utf-8").strip()
-    patch = HERE / "patches" / "linux-fbdev-evdev.patch"
 
     if not (POCKETJS_DIR / ".git").exists():
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -44,18 +43,29 @@ def ensure_pocketjs(bun: str) -> Path:
         run(["git", "fetch", "--depth", "1", "origin", pin], cwd=POCKETJS_DIR)
         run(["git", "checkout", pin], cwd=POCKETJS_DIR)
 
-    # Apply patch idempotently (skip if already applied).
-    check = subprocess.run(
-        ["git", "apply", "--reverse", "--check", str(patch)],
-        cwd=POCKETJS_DIR,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    if check.returncode != 0:
-        run(["git", "apply", str(patch)], cwd=POCKETJS_DIR)
+    # Apply every patch idempotently (skip those already applied), in name order.
+    for patch in sorted((HERE / "patches").glob("*.patch")):
+        check = subprocess.run(
+            ["git", "apply", "--reverse", "--check", str(patch)],
+            cwd=POCKETJS_DIR,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if check.returncode != 0:
+            run(["git", "apply", str(patch)], cwd=POCKETJS_DIR)
 
     if not (POCKETJS_DIR / "node_modules").exists():
         run([bun, "install"], cwd=POCKETJS_DIR)
+
+    # Views live outside PocketJS and resolve solid-js etc. from the repo root.
+    link = REPO_ROOT / "node_modules"
+    if not link.is_symlink() and not link.exists():
+        try:
+            link.symlink_to(Path(".cache/pocketjs/node_modules"), target_is_directory=True)
+        except OSError:  # Windows without developer mode: a junction needs no rights
+            import _winapi
+
+            _winapi.CreateJunction(str(POCKETJS_DIR / "node_modules"), str(link))
 
     return POCKETJS_DIR
 

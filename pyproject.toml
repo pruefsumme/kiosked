@@ -13,3 +13,6 @@ dependencies = []
 
 [project.scripts]
 kiosked = "kiosked.cli:main"
+
+[tool.setuptools]
+packages = ["kiosked"]

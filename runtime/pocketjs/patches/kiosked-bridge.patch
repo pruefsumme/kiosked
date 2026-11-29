@@ -1,0 +1,57 @@
+diff --git a/engine/guest-rquickjs/src/lib.rs b/engine/guest-rquickjs/src/lib.rs
+index 3ecf807..c78f129 100644
+--- a/engine/guest-rquickjs/src/lib.rs
++++ b/engine/guest-rquickjs/src/lib.rs
+@@ -341,6 +341,41 @@ fn permitted(profile: BindingProfile, op: u16) -> bool {
+ }
+ /// Mount the generated UI contract into a host-owned realm. The host owns its
+ /// job loop and keeps the OpContext alive for every callback in this realm.
++/// kiosked: `kiosked.read(name)` and `kiosked.write(name, text)` over one flat
++/// directory, `$KIOSKED_DATA`. A daemon on the device (runtime/kioskd.sh) reads
++/// the app's requests there and writes status back. Names are single segments
++/// of [A-Za-z0-9._-] that don't start with '.', so the app cannot leave the
++/// directory; writes go through a dot-file and a rename, so readers never see
++/// a torn file.
++#[cfg(feature = "std")]
++fn mount_kiosked_bridge<'js>(ctx: &Ctx<'js>, globals: &Object<'js>, root: String) -> rquickjs::Result<()> {
++    fn resolve(root: &str, name: &str) -> Option<std::path::PathBuf> {
++        let ok = !name.is_empty()
++            && name.len() <= 64
++            && !name.starts_with('.')
++            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
++        ok.then(|| std::path::Path::new(root).join(name))
++    }
++    let bridge = Object::new(ctx.clone())?;
++    let read_root = root.clone();
++    bridge.set(
++        "read",
++        Function::new(ctx.clone(), move |name: String| -> Option<String> {
++            resolve(&read_root, &name).and_then(|path| std::fs::read_to_string(path).ok())
++        })?,
++    )?;
++    bridge.set(
++        "write",
++        Function::new(ctx.clone(), move |name: String, text: String| -> bool {
++            let Some(path) = resolve(&root, &name) else { return false };
++            let staged = std::path::Path::new(&root).join(format!(".{name}.tmp"));
++            std::fs::write(&staged, text).and_then(|()| std::fs::rename(&staged, &path)).is_ok()
++        })?,
++    )?;
++    globals.set("kiosked", bridge)?;
++    Ok(())
++}
++
+ pub fn mount_ui<'js>(
+     ctx: &Ctx<'js>,
+     ops: OpContext,
+@@ -395,6 +430,10 @@ pub fn mount_ui<'js>(
+         }
+         globals.set("console", console)?;
+     }
++    #[cfg(feature = "std")]
++    if let Ok(root) = std::env::var("KIOSKED_DATA") {
++        mount_kiosked_bridge(ctx, &globals, root)?;
++    }
+     let ui = Object::new(ctx.clone())?;
+     for descriptor in OP_DESCRIPTORS {
+         if !permitted(profile, descriptor.id) || !ops.supports_op(descriptor.id) {

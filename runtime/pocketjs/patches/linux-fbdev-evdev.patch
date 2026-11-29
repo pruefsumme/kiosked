@@ -1,8 +1,54 @@
 diff --git a/platforms/linux/evdev/src/lib.rs b/platforms/linux/evdev/src/lib.rs
-index 24cccb8..7b7169b 100644
+index 24cccb8..cf2b1cd 100644
 --- a/platforms/linux/evdev/src/lib.rs
 +++ b/platforms/linux/evdev/src/lib.rs
-@@ -167,7 +167,14 @@ impl Decoder {
+@@ -3,6 +3,45 @@
+ use pocket_drivers::{AxisSample, CancelledContact, Contact, InputFrameBuilder, Pointer};
+ use pocket_spec::btn;
+ use std::io;
++use std::sync::{
++    atomic::{AtomicU32, Ordering},
++    OnceLock,
++};
++
++fn current_rotation() -> u32 {
++    static ROT_INIT: OnceLock<(Option<String>, u32)> = OnceLock::new();
++    static CACHED: AtomicU32 = AtomicU32::new(u32::MAX);
++    static TICKS: AtomicU32 = AtomicU32::new(0);
++
++    let (file, base) = ROT_INIT.get_or_init(|| {
++        let base = std::env::var("KIOSKED_ROTATE")
++            .ok()
++            .and_then(|v| v.parse::<u32>().ok())
++            .unwrap_or(0);
++        let file = std::env::var("KIOSKED_ROTATE_FILE")
++            .ok()
++            .filter(|s| !s.is_empty());
++        let initial = file
++            .as_deref()
++            .and_then(|p| std::fs::read_to_string(p).ok())
++            .and_then(|s| s.trim().parse::<u32>().ok())
++            .unwrap_or(base);
++        CACHED.store(initial, Ordering::Relaxed);
++        (file, base)
++    });
++    if let Some(path) = file.as_deref() {
++        if TICKS.fetch_add(1, Ordering::Relaxed) % 30 == 0 {
++            if let Ok(s) = std::fs::read_to_string(path) {
++                if let Ok(deg) = s.trim().parse::<u32>() {
++                    CACHED.store(deg, Ordering::Relaxed);
++                    return deg;
++                }
++            }
++        }
++    }
++    let val = CACHED.load(Ordering::Relaxed);
++    if val == u32::MAX { *base } else { val }
++}
+ #[derive(Clone, Copy, Debug)]
+ pub struct AxisRange {
+     pub min: i32,
+@@ -167,7 +206,14 @@ impl Decoder {
              }
          }
          match (kind, code) {
@@ -18,14 +64,11 @@ index 24cccb8..7b7169b 100644
              (0, 0) => {
                  self.assign_ids();
                  self.published = self.current.clone();
-@@ -361,13 +368,36 @@ impl Decoder {
+@@ -361,13 +407,33 @@ impl Decoder {
                  buttons: self.published.pointer_buttons,
              });
          }
-+        let rot = std::env::var("KIOSKED_ROTATE")
-+            .ok()
-+            .and_then(|v| v.parse::<u32>().ok())
-+            .unwrap_or(0);
++        let rot = current_rotation();
 +        let (lw, lh) = (self.extent[0], self.extent[1]);
          for touch in &self.published.touches {
              if let Some(id) = touch.id {
@@ -73,45 +116,168 @@ index 2af5e8f..0cb8da5 100644
  fn bits(file: &File, kind: u8) -> io::Result<[u8; 96]> {
      let mut bytes = [0; 96];
 diff --git a/platforms/linux/fbdev/src/lib.rs b/platforms/linux/fbdev/src/lib.rs
-index 3713378..254f739 100644
+index 3713378..33c6064 100644
 --- a/platforms/linux/fbdev/src/lib.rs
 +++ b/platforms/linux/fbdev/src/lib.rs
-@@ -105,6 +105,10 @@ fn checked_region(region: Rect, width: u32, height: u32) -> Result<(), DisplayEr
+@@ -102,9 +102,83 @@ fn checked_region(region: Rect, width: u32, height: u32) -> Result<(), DisplayEr
+         Ok(())
+     }
+ }
++#[derive(Clone, Copy, Debug)]
++enum FastPack {
++    Identity32,
++    SwapRB32,
++    Shift32 { r: u32, g: u32, b: u32, a: u32, has_alpha: bool },
++    Generic,
++}
++
++impl FastPack {
++    fn from_geometry(g: &Geometry) -> Self {
++        if g.bits_per_pixel == 32 && g.red.bits == 8 && g.green.bits == 8 && g.blue.bits == 8 {
++            if g.blue.offset == 0 && g.green.offset == 8 && g.red.offset == 16 && (g.alpha.bits == 8 && g.alpha.offset == 24) {
++                Self::Identity32
++            } else if g.red.offset == 0 && g.green.offset == 8 && g.blue.offset == 16 && (g.alpha.bits == 8 && g.alpha.offset == 24) {
++                Self::SwapRB32
++            } else if g.alpha.bits == 0 || g.alpha.bits == 8 {
++                Self::Shift32 {
++                    r: g.red.offset,
++                    g: g.green.offset,
++                    b: g.blue.offset,
++                    a: g.alpha.offset,
++                    has_alpha: g.alpha.bits == 8,
++                }
++            } else {
++                Self::Generic
++            }
++        } else {
++            Self::Generic
++        }
++    }
++
++    #[inline(always)]
++    fn pack32(self, px: &[u8]) -> u32 {
++        match self {
++            Self::Identity32 => u32::from_le_bytes([px[0], px[1], px[2], px[3]]),
++            Self::SwapRB32 => u32::from_le_bytes([px[2], px[1], px[0], px[3]]),
++            Self::Shift32 { r, g, b, a, has_alpha } => {
++                let mut v = (u32::from(px[0]) << b) | (u32::from(px[1]) << g) | (u32::from(px[2]) << r);
++                if has_alpha {
++                    v |= u32::from(px[3]) << a;
++                }
++                v
++            }
++            Self::Generic => 0,
++        }
++    }
++}
++
++fn rect_contains(outer: Rect, inner: Rect) -> bool {
++    inner.x >= outer.x
++        && inner.y >= outer.y
++        && inner.x + inner.width <= outer.x + outer.width
++        && inner.y + inner.height <= outer.y + outer.height
++}
++
++fn rect_intersects(a: Rect, b: Rect) -> bool {
++    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
++}
++
++fn rect_union(a: Rect, b: Rect) -> Rect {
++    let x0 = a.x.min(b.x);
++    let y0 = a.y.min(b.y);
++    let x1 = (a.x + a.width).max(b.x + b.width);
++    let y1 = (a.y + a.height).max(b.y + b.height);
++    Rect::new(x0, y0, x1 - x0, y1 - y0)
++}
++
  /// Implementations copy synchronously; no source span may be retained.
  pub trait FrameStore {
      fn bytes_mut(&mut self) -> &mut [u8];
 +    fn buffer_count(&self) -> u32 {
 +        1
 +    }
++    fn back_buffer_index(&self) -> u32 {
++        0
++    }
 +    fn pan(&mut self) {}
  }
  impl FrameStore for Vec<u8> {
      fn bytes_mut(&mut self) -> &mut [u8] {
-@@ -115,6 +119,7 @@ impl FrameStore for Vec<u8> {
+@@ -115,7 +189,14 @@ impl FrameStore for Vec<u8> {
  pub struct Framebuffer<S: FrameStore> {
      store: S,
      geometry: Geometry,
++    fast_pack: FastPack,
 +    rotate: u32,
++    rotate_file: Option<String>,
++    rotate_poll_counter: u32,
      staging: Vec<u8>,
++    row_buf: Vec<u32>,
++    prev_damage: Vec<Rect>,
++    full_sync_remaining: u8,
      sequence: u64,
      pending: Option<u64>,
-@@ -140,6 +145,7 @@ impl<S: FrameStore> Framebuffer<S> {
+     acquired: bool,
+@@ -137,16 +218,70 @@ impl<S: FrameStore> Framebuffer<S> {
+             .try_reserve_exact(length)
+             .map_err(|_| invalid("staging allocation failed"))?;
+         staging.resize(length, 0);
++        let max_dim = geometry.width.max(geometry.height) as usize;
++        let fast_pack = FastPack::from_geometry(&geometry);
++        let full_sync_remaining = if store.buffer_count() >= 2 { 2 } else { 0 };
          Ok(Self {
              store,
              geometry,
++            fast_pack,
 +            rotate: 0,
++            rotate_file: None,
++            rotate_poll_counter: 0,
              staging,
++            row_buf: vec![0u32; max_dim],
++            prev_damage: Vec::new(),
++            full_sync_remaining,
              sequence: 0,
              pending: None,
-@@ -147,6 +153,19 @@ impl<S: FrameStore> Framebuffer<S> {
+             acquired: false,
              partial_refresh: false,
          })
      }
 +    pub fn set_rotate(&mut self, degrees: u32) {
-+        self.rotate = match degrees {
++        let next = match degrees {
 +            90 | 180 | 270 => degrees,
 +            _ => 0,
 +        };
++        if next != self.rotate {
++            self.rotate = next;
++            if self.store.buffer_count() >= 2 {
++                self.full_sync_remaining = 2;
++            }
++        }
++    }
++    pub fn set_rotate_file(&mut self, path: Option<String>) {
++        self.rotate_file = path;
++        self.poll_rotate_file();
++    }
++    fn poll_rotate_file(&mut self) {
++        let Some(ref path) = self.rotate_file else {
++            return;
++        };
++        if let Ok(text) = std::fs::read_to_string(path) {
++            if let Ok(deg) = text.trim().parse::<u32>() {
++                let next = match deg {
++                    90 | 180 | 270 => deg,
++                    _ => 0,
++                };
++                // Only apply live rotation if logical dimensions match (e.g. 90 <-> 270 or 0 <-> 180).
++                let same_orient = (self.rotate == 90 || self.rotate == 270) == (next == 90 || next == 270);
++                if same_orient && next != self.rotate {
++                    self.rotate = next;
++                    if self.store.buffer_count() >= 2 {
++                        self.full_sync_remaining = 2;
++                    }
++                }
++            }
++        }
 +    }
 +    fn logical_size(&self) -> (u32, u32) {
 +        if self.rotate == 90 || self.rotate == 270 {
@@ -123,7 +289,7 @@ index 3713378..254f739 100644
      /// Report partial refresh: the presenter then draws and flushes only the
      /// regions that changed. The staging frame is retained, so this holds
      /// while no other process writes the framebuffer.
-@@ -161,12 +180,13 @@ impl<S: FrameStore> Framebuffer<S> {
+@@ -161,12 +296,13 @@ impl<S: FrameStore> Framebuffer<S> {
  impl<S: FrameStore> DisplayOutput for Framebuffer<S> {
      type Token = u64;
      fn descriptor(&self) -> DisplayDescriptor {
@@ -140,7 +306,7 @@ index 3713378..254f739 100644
              TargetOwnership::CpuVisible,
          );
          d.vsync = VsyncSource::Timer;
-@@ -186,9 +206,10 @@ impl<S: FrameStore> DisplayOutput for Framebuffer<S> {
+@@ -186,9 +322,10 @@ impl<S: FrameStore> DisplayOutput for Framebuffer<S> {
          if self.pending.is_some() {
              return Err(DisplayError::InvalidTarget);
          }
@@ -153,7 +319,7 @@ index 3713378..254f739 100644
          let offset = region.y as usize * stride + region.x as usize * 4;
          Ok(Target::CpuVisible(Surface::new(
              &mut self.staging[offset..],
-@@ -201,24 +222,37 @@ impl<S: FrameStore> DisplayOutput for Framebuffer<S> {
+@@ -201,23 +338,170 @@ impl<S: FrameStore> DisplayOutput for Framebuffer<S> {
          if self.pending.is_some() || !self.acquired || regions.is_empty() {
              return Err(DisplayError::InvalidTarget);
          }
@@ -163,10 +329,45 @@ index 3713378..254f739 100644
 +            checked_region(*region, lw, lh)?;
          }
          let sequence = self.sequence.checked_add(1).ok_or(DisplayError::Failed)?;
++        if self.rotate_file.is_some() {
++            self.rotate_poll_counter = self.rotate_poll_counter.wrapping_add(1);
++            if self.rotate_poll_counter % 30 == 0 {
++                self.poll_rotate_file();
++            }
++        }
          let geometry = self.geometry;
 +        let rotate = self.rotate;
++        let fast_pack = self.fast_pack;
          let pixel_bytes = geometry.bits_per_pixel as usize / 8;
-+        let nbufs = self.store.buffer_count().min(2);
++        let nbufs = self.store.buffer_count();
++        let y_base = if nbufs >= 2 {
++            (self.store.back_buffer_index() * geometry.height) as usize
++        } else {
++            geometry.y_offset as usize
++        };
++
++        let mut blit_rects: Vec<Rect> = Vec::with_capacity(regions.len() + self.prev_damage.len());
++        if self.full_sync_remaining > 0 {
++            blit_rects.push(Rect::new(0, 0, lw, lh));
++            self.full_sync_remaining -= 1;
++        } else {
++            for &r in regions {
++                blit_rects.push(r);
++            }
++            if nbufs >= 2 {
++                for &prev in &self.prev_damage {
++                    if blit_rects.iter().any(|&cur| rect_contains(cur, prev)) {
++                        continue;
++                    }
++                    if let Some(slot) = blit_rects.iter_mut().find(|cur| rect_intersects(**cur, prev)) {
++                        *slot = rect_union(*slot, prev);
++                    } else {
++                        blit_rects.push(prev);
++                    }
++                }
++            }
++        }
++
          let output = self.store.bytes_mut();
 -        for region in regions {
 -            for y in region.y..region.y + region.height {
@@ -176,35 +377,133 @@ index 3713378..254f739 100644
 -                        + (x as usize + geometry.x_offset as usize) * pixel_bytes;
 -                    let packed = geometry.pack(&self.staging[input..input + 4]).to_le_bytes();
 -                    output[at..at + pixel_bytes].copy_from_slice(&packed[..pixel_bytes]);
-+        for b in 0..nbufs {
-+            let y_base = (b * geometry.height) as usize;
-+            for region in regions {
-+                for y in region.y..region.y + region.height {
-+                    for x in region.x..region.x + region.width {
-+                        let input = (y as usize * lw as usize + x as usize) * 4;
-+                        let (fx, fy) = match rotate {
-+                            90 => (lh - 1 - y, x),
-+                            180 => (lw - 1 - x, lh - 1 - y),
-+                            270 => (y, lw - 1 - x),
-+                            _ => (x, y),
-+                        };
-+                        let at = (y_base + fy as usize) * geometry.stride
-+                            + (fx as usize + geometry.x_offset as usize) * pixel_bytes;
-+                        let packed = geometry.pack(&self.staging[input..input + 4]).to_le_bytes();
-+                        output[at..at + pixel_bytes].copy_from_slice(&packed[..pixel_bytes]);
++        let staging = &self.staging;
++        let row_buf = &mut self.row_buf;
++        let lw_us = lw as usize;
++        let lh_us = lh as usize;
++        let x_off = geometry.x_offset as usize;
++        let stride = geometry.stride;
++
++        match fast_pack {
++            FastPack::Generic => {
++                for region in &blit_rects {
++                    for y in region.y..region.y + region.height {
++                        for x in region.x..region.x + region.width {
++                            let input = (y as usize * lw_us + x as usize) * 4;
++                            let (fx, fy) = match rotate {
++                                90 => (lh - 1 - y, x),
++                                180 => (lw - 1 - x, lh - 1 - y),
++                                270 => (y, lw - 1 - x),
++                                _ => (x, y),
++                            };
++                            let at = (y_base + fy as usize) * stride
++                                + (fx as usize + x_off) * pixel_bytes;
++                            let packed = geometry.pack(&staging[input..input + 4]).to_le_bytes();
++                            output[at..at + pixel_bytes].copy_from_slice(&packed[..pixel_bytes]);
++                        }
 +                    }
                  }
              }
-         }
++            _ => {
++                for region in &blit_rects {
++                    let rx = region.x as usize;
++                    let ry = region.y as usize;
++                    let rw = region.width as usize;
++                    let rh = region.height as usize;
++                    match rotate {
++                        90 => {
++                            let fx_start = lh_us - (ry + rh);
++                            let dst_col_off = (fx_start + x_off) * 4;
++                            let row_bytes_len = rh * 4;
++                            let y_hi = ry + rh - 1;
++                            for x in rx..rx + rw {
++                                for i in 0..rh {
++                                    let src = ((y_hi - i) * lw_us + x) * 4;
++                                    row_buf[i] = fast_pack.pack32(&staging[src..src + 4]);
++                                }
++                                let dst = (y_base + x) * stride + dst_col_off;
++                                let src_bytes = unsafe {
++                                    std::slice::from_raw_parts(row_buf.as_ptr().cast::<u8>(), row_bytes_len)
++                                };
++                                output[dst..dst + row_bytes_len].copy_from_slice(src_bytes);
++                            }
++                        }
++                        270 => {
++                            let dst_col_off = (ry + x_off) * 4;
++                            let row_bytes_len = rh * 4;
++                            for x in (rx..rx + rw).rev() {
++                                for i in 0..rh {
++                                    let src = ((ry + i) * lw_us + x) * 4;
++                                    row_buf[i] = fast_pack.pack32(&staging[src..src + 4]);
++                                }
++                                let fy = lw_us - 1 - x;
++                                let dst = (y_base + fy) * stride + dst_col_off;
++                                let src_bytes = unsafe {
++                                    std::slice::from_raw_parts(row_buf.as_ptr().cast::<u8>(), row_bytes_len)
++                                };
++                                output[dst..dst + row_bytes_len].copy_from_slice(src_bytes);
++                            }
++                        }
++                        180 => {
++                            let fx_start = lw_us - (rx + rw);
++                            let dst_col_off = (fx_start + x_off) * 4;
++                            let row_bytes_len = rw * 4;
++                            let x_hi = rx + rw - 1;
++                            for y in (ry..ry + rh).rev() {
++                                let row_off = y * lw_us;
++                                for i in 0..rw {
++                                    let src = (row_off + (x_hi - i)) * 4;
++                                    row_buf[i] = fast_pack.pack32(&staging[src..src + 4]);
++                                }
++                                let fy = lh_us - 1 - y;
++                                let dst = (y_base + fy) * stride + dst_col_off;
++                                let src_bytes = unsafe {
++                                    std::slice::from_raw_parts(row_buf.as_ptr().cast::<u8>(), row_bytes_len)
++                                };
++                                output[dst..dst + row_bytes_len].copy_from_slice(src_bytes);
++                            }
++                        }
++                        _ => {
++                            let dst_col_off = (rx + x_off) * 4;
++                            let row_bytes_len = rw * 4;
++                            if matches!(fast_pack, FastPack::Identity32) {
++                                for y in ry..ry + rh {
++                                    let src = (y * lw_us + rx) * 4;
++                                    let dst = (y_base + y) * stride + dst_col_off;
++                                    output[dst..dst + row_bytes_len]
++                                        .copy_from_slice(&staging[src..src + row_bytes_len]);
++                                }
++                            } else {
++                                for y in ry..ry + rh {
++                                    let row_off = y * lw_us + rx;
++                                    for i in 0..rw {
++                                        let src = (row_off + i) * 4;
++                                        row_buf[i] = fast_pack.pack32(&staging[src..src + 4]);
++                                    }
++                                    let dst = (y_base + y) * stride + dst_col_off;
++                                    let src_bytes = unsafe {
++                                        std::slice::from_raw_parts(row_buf.as_ptr().cast::<u8>(), row_bytes_len)
++                                    };
++                                    output[dst..dst + row_bytes_len].copy_from_slice(src_bytes);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
 +        self.store.pan();
++        if nbufs >= 2 {
++            self.prev_damage.clear();
++            self.prev_damage.extend_from_slice(regions);
+         }
          self.sequence = sequence;
          self.pending = Some(sequence);
-         self.acquired = false;
 diff --git a/platforms/linux/fbdev/src/native.rs b/platforms/linux/fbdev/src/native.rs
-index f9c775e..11aa20a 100644
+index f9c775e..7f8a901 100644
 --- a/platforms/linux/fbdev/src/native.rs
 +++ b/platforms/linux/fbdev/src/native.rs
-@@ -66,12 +66,27 @@ struct Fixed {
+@@ -66,12 +66,34 @@ struct Fixed {
  pub struct Mapping {
      pointer: *mut libc::c_void,
      length: usize,
@@ -221,6 +520,13 @@ index f9c775e..11aa20a 100644
 +    fn buffer_count(&self) -> u32 {
 +        self.nbufs
 +    }
++    fn back_buffer_index(&self) -> u32 {
++        if self.nbufs >= 2 {
++            1 - self.buf_idx
++        } else {
++            0
++        }
++    }
 +    fn pan(&mut self) {
 +        if self.nbufs >= 2 {
 +            self.buf_idx = 1 - self.buf_idx;
@@ -233,7 +539,7 @@ index f9c775e..11aa20a 100644
  }
  impl Drop for Mapping {
      fn drop(&mut self) {
-@@ -145,14 +160,29 @@ pub fn open(path: impl AsRef<Path>) -> io::Result<Framebuffer<Mapping>> {
+@@ -145,14 +167,30 @@ pub fn open(path: impl AsRef<Path>) -> io::Result<Framebuffer<Mapping>> {
      if pointer == libc::MAP_FAILED {
          return Err(io::Error::last_os_error());
      }
@@ -261,6 +567,7 @@ index f9c775e..11aa20a 100644
 +        .and_then(|v| v.parse::<u32>().ok())
 +        .unwrap_or(0);
 +    fb.set_rotate(rot);
++    fb.set_rotate_file(std::env::var("KIOSKED_ROTATE_FILE").ok().filter(|s| !s.is_empty()));
 +    fb.set_partial_refresh(true);
 +    Ok(fb)
  }
