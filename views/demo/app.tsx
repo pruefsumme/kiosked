@@ -33,21 +33,19 @@ const TILES: Tile[] = [
 
 function Banner(props: { text: string }) {
   let el: NodeMirror | undefined;
-
   onMount(() => {
     if (el) spring(el, "translateY", 0);
   });
-
   return (
     <View
       ref={el}
-      style={{ translateY: 28 }}
+      style={{ translateY: 22 }}
       class="flex-row items-center gap-3 p-4 rounded-xl bg-slate-800 border-slate-700 shadow-md"
     >
       <View class="w-2 h-8 rounded-full bg-blue-400" />
       <View class="flex-col gap-1">
         <Text class="text-xs text-blue-400 font-bold">LAST INTERACTION</Text>
-        <Text class="text-base text-white font-bold">{props.text}</Text>
+        <Text class="text-sm text-white font-bold">{props.text}</Text>
       </View>
     </View>
   );
@@ -61,15 +59,14 @@ export default function KioskedDemo() {
     climate: false,
     focus: false,
   });
-  const [banner, setBanner] = createSignal("Tap any card to test touch + springs");
+  const [banner, setBanner] = createSignal("Tap any card to test landscape touch");
 
   let glowA: NodeMirror | undefined;
   let glowB: NodeMirror | undefined;
 
   onMount(() => {
-    // Ambient background motion handled natively in Rust (zero steady-state JS).
-    if (glowA) animate(glowA, "translateX", 240, { dur: 12000, easing: "linear" });
-    if (glowB) animate(glowB, "translateX", -220, { dur: 15000, easing: "linear" });
+    if (glowA) animate(glowA, "translateX", 460, { dur: 14000, easing: "linear" });
+    if (glowB) animate(glowB, "translateX", -420, { dur: 18000, easing: "linear" });
 
     let alive = true;
     const step = () => {
@@ -97,68 +94,69 @@ export default function KioskedDemo() {
     <View class="relative flex-col w-full h-full p-6 gap-5 bg-slate-950 overflow-hidden">
       <View
         ref={glowA}
-        class="absolute left-0 top-[140] w-72 h-2 rounded-full opacity-50 bg-gradient-to-r from-blue-500 to-transparent"
+        class="absolute left-0 top-[76] w-80 h-2 rounded-full opacity-50 bg-gradient-to-r from-blue-500 to-transparent"
         style={{ translateX: -40 }}
       />
       <View
         ref={glowB}
-        class="absolute left-[220] top-[760] w-64 h-2 rounded-full opacity-40 bg-gradient-to-l from-emerald-400 to-transparent"
+        class="absolute left-[540] top-[500] w-80 h-2 rounded-full opacity-40 bg-gradient-to-l from-emerald-400 to-transparent"
         style={{ translateX: 0 }}
       />
 
-      <View class="flex-row items-center justify-between pt-2">
+      <View class="flex-row items-center justify-between">
         <View class="flex-col gap-1">
-          <Text class="text-xs text-blue-400 tracking-wide font-bold">KIOSKED · POCKETJS</Text>
+          <Text class="text-xs text-blue-400 tracking-wide font-bold">KIOSKED · POCKETJS · LANDSCAPE</Text>
           <Text class="text-2xl text-white font-bold">Alcatel Pixi 7</Text>
         </View>
         <View class="px-3 py-1 rounded-xl bg-slate-800 border-slate-700">
-          <Text class="text-xs text-emerald-400 font-bold">60 FPS SW</Text>
+          <Text class="text-xs text-emerald-400 font-bold">960x540 · 60 FPS SW</Text>
         </View>
       </View>
 
-      <View class="flex-col items-center justify-center py-8 px-6 rounded-xl bg-slate-900 border-slate-800 shadow-md gap-2">
-        <Text class="text-xs text-slate-400 tracking-wide">SESSION TIMER</Text>
-        <Text class="text-4xl text-white font-bold">{`${mm()}:${ss()}`}</Text>
-        <Text class="text-xs text-slate-400">{`Taps registered: ${taps()}`}</Text>
-      </View>
+      <View class="grow flex-row gap-5">
+        <View class="w-[380] flex-col gap-4">
+          <View class="grow flex-col items-center justify-center p-6 rounded-xl bg-slate-900 border-slate-800 shadow-md gap-2">
+            <Text class="text-xs text-slate-400 tracking-wide">SESSION TIMER</Text>
+            <Text class="text-4xl text-white font-bold">{`${mm()}:${ss()}`}</Text>
+            <Text class="text-xs text-slate-400">{`Taps registered: ${taps()}`}</Text>
+          </View>
+          <Show when={banner()} keyed>
+            {(msg) => <Banner text={msg} />}
+          </Show>
+        </View>
 
-      <View class="flex-col gap-3">
-        {TILES.map((tile) => (
-          <View
-            focusable
-            onPress={() => toggle(tile)}
-            class={
-              active()[tile.id]
-                ? "flex-col gap-2 p-4 rounded-xl bg-slate-800 border-blue-500 shadow-md"
-                : "flex-col gap-2 p-4 rounded-xl bg-slate-900 border-slate-800 shadow-md"
-            }
-          >
-            <View class={tile.bar} />
-            <View class="flex-row items-center justify-between pt-1">
-              <View class="flex-col gap-1">
-                <Text class="text-lg text-white font-bold">{tile.label}</Text>
-                <Text class="text-xs text-slate-400">{tile.sub}</Text>
-              </View>
-              <View
-                class={
-                  active()[tile.id]
-                    ? "px-3 py-1 rounded-xl bg-blue-600"
-                    : "px-3 py-1 rounded-xl bg-slate-800"
-                }
-              >
-                <Text class="text-xs text-white font-bold">
-                  {active()[tile.id] ? "ON" : "OFF"}
-                </Text>
+        <View class="grow flex-col justify-between gap-3">
+          {TILES.map((tile) => (
+            <View
+              focusable
+              onPress={() => toggle(tile)}
+              class={
+                active()[tile.id]
+                  ? "grow flex-col justify-center gap-2 p-4 rounded-xl bg-slate-800 border-blue-500 shadow-md"
+                  : "grow flex-col justify-center gap-2 p-4 rounded-xl bg-slate-900 border-slate-800 shadow-md"
+              }
+            >
+              <View class={tile.bar} />
+              <View class="flex-row items-center justify-between pt-1">
+                <View class="flex-col gap-1">
+                  <Text class="text-lg text-white font-bold">{tile.label}</Text>
+                  <Text class="text-xs text-slate-400">{tile.sub}</Text>
+                </View>
+                <View
+                  class={
+                    active()[tile.id]
+                      ? "px-3 py-1 rounded-xl bg-blue-600"
+                      : "px-3 py-1 rounded-xl bg-slate-800"
+                  }
+                >
+                  <Text class="text-xs text-white font-bold">
+                    {active()[tile.id] ? "ON" : "OFF"}
+                  </Text>
+                </View>
               </View>
             </View>
-          </View>
-        ))}
-      </View>
-
-      <View class="grow flex-col justify-end pb-2">
-        <Show when={banner()} keyed>
-          {(msg) => <Banner text={msg} />}
-        </Show>
+          ))}
+        </View>
       </View>
     </View>
   );

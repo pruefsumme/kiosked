@@ -5,13 +5,13 @@
   "form": "embedded",
   "cadences": [60],
   "display": {
-    "logicalViewports": [[540, 960]],
+    "logicalViewports": [[960, 540]],
     "presentations": ["native"],
     "rasterDensity": 1,
     "animation": "composited"
   },
   "panel": {
-    "primary": [540, 960]
+    "primary": [960, 540]
   },
   "capabilities": ["input.touch", "text.glyphs.baked"]
 }

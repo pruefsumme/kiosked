@@ -37,6 +37,7 @@ fi
 if [ -x /usr/local/bin/kiosked-ui ] && [ -f /etc/kiosked/app.pkb ]; then
     [ -f /etc/kiosked/device.conf ] && . /etc/kiosked/device.conf
     FB="${FB_DEV:-/dev/fb0}"
+    export KIOSKED_ROTATE="${FB_ROTATE:-0}"
     TOUCH_ARG=""
     [ -n "$TOUCH_DEV" ] && [ -e "$TOUCH_DEV" ] && TOUCH_ARG="--input $TOUCH_DEV"
     while true; do

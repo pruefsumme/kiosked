@@ -9,7 +9,7 @@ export default defineHostConfig({
     entry: "main.tsx",
     output: "kiosked-demo",
     framework: "solid",
-    viewport: { fixed: { logical: [540, 960], presentation: "native" } },
+    viewport: { fixed: { logical: [960, 540], presentation: "native" } },
     features: ["text.glyphs.baked", "input.touch"],
   },
 });

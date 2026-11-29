@@ -218,6 +218,7 @@ def cmd_dev(args: argparse.Namespace) -> None:
 
     conf = parse_conf(Path(args.device) / "device.conf") if args.device else {}
     fb_dev = conf.get("FB_DEV", "/dev/graphics/fb0")
+    fb_rotate = conf.get("FB_ROTATE", "0")
     touch_dev = conf.get("TOUCH_DEV", "")
     touch_flag = f"--input {touch_dev}" if touch_dev else ""
 
@@ -237,7 +238,7 @@ def cmd_dev(args: argparse.Namespace) -> None:
         killall pocket-linux-kms kiosked-ui 2>/dev/null || true
         BIN=/usr/local/bin/kiosked-ui
         [ -x /data/local/tmp/pocket-linux-kms ] && BIN=/data/local/tmp/pocket-linux-kms
-        nohup "$BIN" --package /data/local/tmp/app.pkb --fb {fb_dev} {touch_flag} >/tmp/kiosked-ui.log 2>&1 </dev/null &
+        KIOSKED_ROTATE={fb_rotate} nohup "$BIN" --package /data/local/tmp/app.pkb --fb {fb_dev} {touch_flag} >/tmp/kiosked-ui.log 2>&1 </dev/null &
         sleep 1
         ps | grep -E 'kiosked-ui|pocket-linux-kms' | grep -v grep
         """,
