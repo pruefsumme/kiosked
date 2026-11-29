@@ -1,9 +1,13 @@
 __pycache__/
 *.py[cod]
 .venv/
+.cache/
 build/
 dist/
+node_modules/
 *.egg-info/
+*.pkb
+wpa_supplicant.conf
 
 # local dumps and device blobs
 *.img

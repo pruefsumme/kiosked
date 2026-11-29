@@ -1,0 +1,143 @@
+diff --git a/platforms/linux/evdev/src/lib.rs b/platforms/linux/evdev/src/lib.rs
+index 24cccb8..cffd728 100644
+--- a/platforms/linux/evdev/src/lib.rs
++++ b/platforms/linux/evdev/src/lib.rs
+@@ -167,7 +167,14 @@ impl Decoder {
+             }
+         }
+         match (kind, code) {
+-            (3, 47 | 53 | 54 | 57) if !self.accept_multitouch => {}
++            (3, 53 | 54) if !self.accept_multitouch => {
++                if code == 53 {
++                    self.current.touches[0].x = value;
++                } else {
++                    self.current.touches[0].y = value;
++                }
++            }
++            (3, 47 | 57) if !self.accept_multitouch => {}
+             (0, 0) => {
+                 self.assign_ids();
+                 self.published = self.current.clone();
+diff --git a/platforms/linux/evdev/src/native.rs b/platforms/linux/evdev/src/native.rs
+index 2af5e8f..0cb8da5 100644
+--- a/platforms/linux/evdev/src/native.rs
++++ b/platforms/linux/evdev/src/native.rs
+@@ -16,8 +16,8 @@ struct AbsInfo {
+     flat: i32,
+     resolution: i32,
+ }
+-fn request(number: u8, length: usize) -> libc::c_ulong {
+-    (2u32 << 30 | (length as u32) << 16 | u32::from(b'E') << 8 | u32::from(number)) as libc::c_ulong
++fn request(number: u8, length: usize) -> libc::Ioctl {
++    (2u32 << 30 | (length as u32) << 16 | u32::from(b'E') << 8 | u32::from(number)) as libc::Ioctl
+ }
+ fn bits(file: &File, kind: u8) -> io::Result<[u8; 96]> {
+     let mut bytes = [0; 96];
+diff --git a/platforms/linux/fbdev/src/lib.rs b/platforms/linux/fbdev/src/lib.rs
+index 3713378..8ab6ab5 100644
+--- a/platforms/linux/fbdev/src/lib.rs
++++ b/platforms/linux/fbdev/src/lib.rs
+@@ -105,6 +105,10 @@ fn checked_region(region: Rect, width: u32, height: u32) -> Result<(), DisplayEr
+ /// Implementations copy synchronously; no source span may be retained.
+ pub trait FrameStore {
+     fn bytes_mut(&mut self) -> &mut [u8];
++    fn buffer_count(&self) -> u32 {
++        1
++    }
++    fn pan(&mut self) {}
+ }
+ impl FrameStore for Vec<u8> {
+     fn bytes_mut(&mut self) -> &mut [u8] {
+@@ -207,18 +211,23 @@ impl<S: FrameStore> DisplayOutput for Framebuffer<S> {
+         let sequence = self.sequence.checked_add(1).ok_or(DisplayError::Failed)?;
+         let geometry = self.geometry;
+         let pixel_bytes = geometry.bits_per_pixel as usize / 8;
++        let nbufs = self.store.buffer_count().min(2);
+         let output = self.store.bytes_mut();
+-        for region in regions {
+-            for y in region.y..region.y + region.height {
+-                for x in region.x..region.x + region.width {
+-                    let input = (y as usize * geometry.width as usize + x as usize) * 4;
+-                    let at = (y as usize + geometry.y_offset as usize) * geometry.stride
+-                        + (x as usize + geometry.x_offset as usize) * pixel_bytes;
+-                    let packed = geometry.pack(&self.staging[input..input + 4]).to_le_bytes();
+-                    output[at..at + pixel_bytes].copy_from_slice(&packed[..pixel_bytes]);
++        for b in 0..nbufs {
++            let y_base = (b * geometry.height) as usize;
++            for region in regions {
++                for y in region.y..region.y + region.height {
++                    for x in region.x..region.x + region.width {
++                        let input = (y as usize * geometry.width as usize + x as usize) * 4;
++                        let at = (y_base + y as usize) * geometry.stride
++                            + (x as usize + geometry.x_offset as usize) * pixel_bytes;
++                        let packed = geometry.pack(&self.staging[input..input + 4]).to_le_bytes();
++                        output[at..at + pixel_bytes].copy_from_slice(&packed[..pixel_bytes]);
++                    }
+                 }
+             }
+         }
++        self.store.pan();
+         self.sequence = sequence;
+         self.pending = Some(sequence);
+         self.acquired = false;
+diff --git a/platforms/linux/fbdev/src/native.rs b/platforms/linux/fbdev/src/native.rs
+index f9c775e..d2b971c 100644
+--- a/platforms/linux/fbdev/src/native.rs
++++ b/platforms/linux/fbdev/src/native.rs
+@@ -66,12 +66,27 @@ struct Fixed {
+ pub struct Mapping {
+     pointer: *mut libc::c_void,
+     length: usize,
+-    _file: File,
++    file: File,
++    variable: Variable,
++    nbufs: u32,
++    buf_idx: u32,
+ }
+ impl FrameStore for Mapping {
+     fn bytes_mut(&mut self) -> &mut [u8] {
+         unsafe { std::slice::from_raw_parts_mut(self.pointer.cast(), self.length) }
+     }
++    fn buffer_count(&self) -> u32 {
++        self.nbufs
++    }
++    fn pan(&mut self) {
++        if self.nbufs >= 2 {
++            self.buf_idx = 1 - self.buf_idx;
++            self.variable.yoffset = self.buf_idx * self.variable.yres;
++            unsafe {
++                libc::ioctl(self.file.as_raw_fd(), 0x4606, &mut self.variable);
++            }
++        }
++    }
+ }
+ impl Drop for Mapping {
+     fn drop(&mut self) {
+@@ -145,14 +160,24 @@ pub fn open(path: impl AsRef<Path>) -> io::Result<Framebuffer<Mapping>> {
+     if pointer == libc::MAP_FAILED {
+         return Err(io::Error::last_os_error());
+     }
+-    Framebuffer::new(
++    let nbufs = if variable.yres > 0 {
++        (variable.yres_virtual / variable.yres).max(1)
++    } else {
++        1
++    };
++    let mut fb = Framebuffer::new(
+         Mapping {
+             pointer,
+             length: geometry.mapping_bytes,
+-            _file: file,
++            file,
++            variable,
++            nbufs,
++            buf_idx: 0,
+         },
+         geometry,
+-    )
++    )?;
++    fb.set_partial_refresh(true);
++    Ok(fb)
+ }
+ 
+ #[cfg(test)]
