@@ -33,12 +33,14 @@ if [ -x /usr/sbin/sshd ]; then
     /usr/sbin/sshd
 fi
 
-# Launch the /dev/fb0 QML shell if built, keeping it alive
-if [ -x /usr/local/bin/kiosked-shell ]; then
-    export QT_QPA_PLATFORM=linuxfb:fb=/dev/fb0
-    export QT_QUICK_BACKEND=software
+# Launch the PocketJS framebuffer UI if installed, keeping it alive
+if [ -x /usr/local/bin/kiosked-ui ] && [ -f /etc/kiosked/app.pkb ]; then
+    [ -f /etc/kiosked/device.conf ] && . /etc/kiosked/device.conf
+    FB="${FB_DEV:-/dev/fb0}"
+    TOUCH_ARG=""
+    [ -n "$TOUCH_DEV" ] && [ -e "$TOUCH_DEV" ] && TOUCH_ARG="--input $TOUCH_DEV"
     while true; do
-        /usr/local/bin/kiosked-shell /etc/kiosked/Shell.qml
+        /usr/local/bin/kiosked-ui --package /etc/kiosked/app.pkb --fb "$FB" $TOUCH_ARG
         sleep 2
     done
 fi

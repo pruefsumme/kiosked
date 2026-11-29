@@ -36,7 +36,7 @@ if [ ! -s "$DEST/rootfs/bin/busybox" ]; then
     exit 1
 fi
 
-$BB mkdir -p "$DEST/rootfs/etc/kiosked/modules" "$DEST/rootfs/etc/wpa_supplicant"
+$BB mkdir -p "$DEST/rootfs/etc/kiosked" "$DEST/rootfs/etc/wpa_supplicant"
 
 for f in boot.sh guardian.sh; do
     $BB cp "$STAGE/runtime/$f" "$DEST/$f"
@@ -60,13 +60,23 @@ for f in device.conf wifi.sh; do
     fi
 done
 
+[ -f "$DEST/device.conf" ] && $BB cp "$DEST/device.conf" "$DEST/rootfs/etc/kiosked/device.conf"
+
 $BB cp "$STAGE/runtime/init-alpine.sh" "$DEST/rootfs/etc/kiosked/init-alpine.sh"
 $BB sed -i 's/\r$//' "$DEST/rootfs/etc/kiosked/init-alpine.sh"
 $BB chmod 755 "$DEST/rootfs/etc/kiosked/init-alpine.sh"
 
 $BB cp "$STAGE/runtime/k34shim.c" "$DEST/rootfs/etc/kiosked/k34shim.c"
-$BB cp "$STAGE/runtime/shell/Shell.qml" "$DEST/rootfs/etc/kiosked/Shell.qml"
-$BB cp -r "$STAGE/modules/"* "$DEST/rootfs/etc/kiosked/modules/"
+
+if [ -f "$STAGE/kiosked-ui" ]; then
+    $BB mkdir -p "$DEST/rootfs/usr/local/bin"
+    $BB cp "$STAGE/kiosked-ui" "$DEST/rootfs/usr/local/bin/kiosked-ui"
+    $BB chmod 755 "$DEST/rootfs/usr/local/bin/kiosked-ui"
+fi
+
+if [ -f "$STAGE/app.pkb" ]; then
+    $BB cp "$STAGE/app.pkb" "$DEST/rootfs/etc/kiosked/app.pkb"
+fi
 
 if [ -f "$STAGE/wpa_supplicant.conf" ]; then
     $BB cp "$STAGE/wpa_supplicant.conf" "$DEST/rootfs/etc/wpa_supplicant/wpa_supplicant.conf"
