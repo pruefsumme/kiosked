@@ -1,0 +1,39 @@
+name: Build kiosked-ui
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - device: alcatel-i213
+            arch: armv7
+            target: armv7-unknown-linux-musleabihf
+
+    steps:
+      - name: Checkout kiosked
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build static PocketJS framebuffer binary
+        run: python3 runtime/pocketjs/build.py --device devices/${{ matrix.device }} --arch ${{ matrix.arch }}
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosked-ui-${{ matrix.device }}
+          path: dist/kiosked-ui-${{ matrix.device }}
+
+      - name: Attach to GitHub Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/kiosked-ui-${{ matrix.device }}
