@@ -44,3 +44,9 @@ adb: `C:\Users\Bastian\Desktop\platform-tools\adb.exe` (not on PATH). `adb root`
 - Toolchain: zig 0.17.1 windows x86_64 works fine as a cross-compiler for this.
 - fbclock instances started from adb shell die with the session; only init services survive.
 - Render pipeline costs: full 960×540 rotate+pack blit every second is fine on the 1 GHz A7.
+
+## PocketJS + Touch + Wi-Fi validation (2026-11-29)
+
+- **Touchscreen:** `/dev/input/event4` (`mtk-tpd`, `INPUT_PROP_DIRECT`, native 540×960). Uses **Linux 3.4 Type-A multitouch** (`BTN_TOUCH` 0x14a + `ABS_MT_POSITION_X`/`Y` 0x35/0x36 without `ABS_MT_SLOT`). Patched `pocket-linux-evdev` to map Type-A `ABS_MT_POSITION_X`/`Y` when `ABS_MT_SLOT` is absent — touch taps work cleanly.
+- **Wi-Fi:** `6620_launcher` runs on boot; `boot.sh` / `wifi.sh` brings `wlan0` (`74:5c:9f:d7:51:6e`) up cleanly inside Alpine 3.21.3 without tripping the WMT watchdog. Needs `/etc/wpa_supplicant/wpa_supplicant.conf` for LAN DHCP + `apk add openssh`.
+- **PocketJS runtime (`pocket-linux-kms`):** Cross-compiled as a **2.1 MB** static `armv7-unknown-linux-musleabihf` binary via Docker (`messense/cargo-zigbuild`) with `rquickjs` `bindgen`, `mtkfb` double-buffer `FBIOPAN_DISPLAY`, and partial dirty-rect refresh. Verified live on `/dev/graphics/fb0` + `/dev/input/event4` with `views/demo` (567 KB `.pkb`).
