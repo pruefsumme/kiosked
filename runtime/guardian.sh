@@ -4,8 +4,10 @@
 BASE=/data/kiosked
 [ -f "$BASE/device.conf" ] && . "$BASE/device.conf"
 
-[ -n "$BAT_CAPACITY" ] && [ -n "$BAT_CHARGE_PAUSE" ] || exit 0
-[ -f "$BAT_CAPACITY" ] && [ -w "$BAT_CHARGE_PAUSE" ] || exit 0
+if [ ! -f "$BAT_CAPACITY" ] || [ ! -w "$BAT_CHARGE_PAUSE" ]; then
+    echo "[guardian] battery charge limit OFF: check BAT_CAPACITY and BAT_CHARGE_PAUSE in device.conf"
+    exit 0
+fi
 
 while true; do
     cap=$(cat "$BAT_CAPACITY" 2>/dev/null)

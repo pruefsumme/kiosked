@@ -76,6 +76,9 @@ def patch_boot_bytes(
     img = unpack_bootimg(raw_boot)
     entries = read_cpio(img.ramdisk_cpio)
     by_name = {e.name: e for e in entries}
+    if "init.rc" not in by_name:
+        raise ValueError("no init.rc in the ramdisk, so there is nowhere to hook kiosked "
+                         "(system-as-root images are not supported)")
 
     disabled = AOSP_SERVICES | (extra_disable or set())
 
@@ -119,11 +122,9 @@ def patch_boot_bytes(
             if name == "init.rc":
                 if "import /init.kiosked.rc" not in rc:
                     rc = "import /init.kiosked.rc\n" + rc
-                rc = rc.replace(
-                    "on early-init\n",
-                    "on early-init\n    write /sys/fs/selinux/enforce 0\n",
-                    1,
-                )
+                permissive = "    write /sys/fs/selinux/enforce 0\n"
+                if permissive not in rc:  # the input may already be a patched image
+                    rc = rc.replace("on early-init\n", "on early-init\n" + permissive, 1)
             entry.data = rc.encode("latin1")
 
     img.ramdisk_cpio = write_cpio(entries)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build a static Linux framebuffer PocketJS runtime for a device profile.
+"""Build the static Linux framebuffer PocketJS runtime. One binary serves every tablet.
 
 Requirements on the host machine:
   - git
-  - bun (for exporting the device's pocket_profile.rs)
+  - bun (for exporting the layout's pocket_profile.rs)
   - docker (runs messense/cargo-zigbuild so cross-compiling works on Windows,
     macOS, and Linux without installing local ARM toolchains)
 """
@@ -11,6 +11,7 @@ Requirements on the host machine:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -22,10 +23,7 @@ POCKETJS_DIR = CACHE_DIR / "pocketjs"
 POCKETJS_REPO = "https://github.com/pocket-nexus/pocketjs.git"
 ZIGBUILD_IMAGE = "messense/cargo-zigbuild:latest"
 
-ARCH_TARGETS = {
-    "armv7": "armv7-unknown-linux-musleabihf",
-    "aarch64": "aarch64-unknown-linux-musl",
-}
+TARGET = "armv7-unknown-linux-musleabihf"  # runtime/boot.sh loads only 32-bit ARM
 
 
 def run(cmd: list[str], cwd: Path | None = None) -> None:
@@ -40,19 +38,18 @@ def ensure_pocketjs(bun: str) -> Path:
     if not (POCKETJS_DIR / ".git").exists():
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         run(["git", "clone", "--depth", "1", POCKETJS_REPO, str(POCKETJS_DIR)])
-        run(["git", "fetch", "--depth", "1", "origin", pin], cwd=POCKETJS_DIR)
-        run(["git", "checkout", pin], cwd=POCKETJS_DIR)
 
-    # Apply every patch idempotently (skip those already applied), in name order.
-    for patch in sorted((HERE / "patches").glob("*.patch")):
-        check = subprocess.run(
-            ["git", "apply", "--reverse", "--check", str(patch)],
-            cwd=POCKETJS_DIR,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if check.returncode != 0:
+    # The checkout is a cache: when the pin or a patch changes, start again from
+    # the pin. Patches may touch the same files, so they apply in name order.
+    patches = sorted((HERE / "patches").glob("*.patch"))
+    wanted = hashlib.sha256(pin.encode() + b"".join(p.read_bytes() for p in patches)).hexdigest()
+    stamp = POCKETJS_DIR / ".git" / "kiosked-stamp"
+    if not stamp.is_file() or stamp.read_text() != wanted:
+        run(["git", "fetch", "--depth", "1", "origin", pin], cwd=POCKETJS_DIR)
+        run(["git", "checkout", "--force", pin], cwd=POCKETJS_DIR)
+        for patch in patches:
             run(["git", "apply", str(patch)], cwd=POCKETJS_DIR)
+        stamp.write_text(wanted)
 
     if not (POCKETJS_DIR / "node_modules").exists():
         run([bun, "install"], cwd=POCKETJS_DIR)
@@ -70,20 +67,12 @@ def ensure_pocketjs(bun: str) -> Path:
     return POCKETJS_DIR
 
 
-def build_runtime(device_dir: Path, arch: str, bun: str, out_path: Path) -> Path:
-    target = ARCH_TARGETS.get(arch)
-    if not target:
-        raise SystemExit(f"unsupported arch '{arch}' (choose from: {', '.join(ARCH_TARGETS)})")
-
-    host_json = device_dir / "pocket.host.json"
-    if not host_json.is_file():
-        raise SystemExit(f"missing {host_json}")
-
+def build_runtime(bun: str, out_path: Path) -> Path:
     pjs = ensure_pocketjs(bun)
 
-    # Copy the device's host contract into PocketJS's linux-kms program and export pocket_profile.rs.
-    shutil.copyfile(host_json, pjs / "programs" / "linux-kms" / "pocket.host.json")
-    profile_dir = CACHE_DIR / "profile" / device_dir.name
+    # Copy the layout's host contract into PocketJS's linux-kms program and export pocket_profile.rs.
+    shutil.copyfile(HERE / "pocket.host.json", pjs / "programs" / "linux-kms" / "pocket.host.json")
+    profile_dir = CACHE_DIR / "profile"
     profile_dir.mkdir(parents=True, exist_ok=True)
     run(
         [
@@ -101,10 +90,10 @@ def build_runtime(device_dir: Path, arch: str, bun: str, out_path: Path) -> Path
 
     # Cross-compile inside Docker using cached Cargo/Rustup volumes.
     cargo_cmd = (
-        f"rustup target add {target} && "
+        f"rustup target add {TARGET} && "
         f"cargo zigbuild -p pocket-linux-kms "
         f"--features pocket-guest-rquickjs/bindgen "
-        f"--target {target} --release"
+        f"--target {TARGET} --release"
     )
     run(
         [
@@ -122,7 +111,7 @@ def build_runtime(device_dir: Path, arch: str, bun: str, out_path: Path) -> Path
             "-w",
             "/work/pocketjs",
             "-e",
-            f"POCKETJS_PROFILE_RS=/work/profile/{device_dir.name}/pocket_profile.rs",
+            "POCKETJS_PROFILE_RS=/work/profile/pocket_profile.rs",
             "-e",
             "CARGO_TARGET_DIR=/work/target-linux",
             "-e",
@@ -134,7 +123,7 @@ def build_runtime(device_dir: Path, arch: str, bun: str, out_path: Path) -> Path
         ]
     )
 
-    built = CACHE_DIR / "target-linux" / target / "release" / "pocket-linux-kms"
+    built = CACHE_DIR / "target-linux" / TARGET / "release" / "pocket-linux-kms"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(built, out_path)
     print(f"wrote {out_path} ({out_path.stat().st_size:,} bytes)")
@@ -142,16 +131,11 @@ def build_runtime(device_dir: Path, arch: str, bun: str, out_path: Path) -> Path
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Build static PocketJS fbdev binary for a kiosked device")
-    ap.add_argument("--device", required=True, help="path to devices/<model> folder")
-    ap.add_argument("--arch", default="armv7", choices=sorted(ARCH_TARGETS))
+    ap = argparse.ArgumentParser(description="Build the static PocketJS fbdev binary")
     ap.add_argument("--bun", default="bun", help="path to bun binary")
-    ap.add_argument("-o", "--output", help="output binary path (default: dist/kiosked-ui-<device>)")
+    ap.add_argument("-o", "--output", default=str(REPO_ROOT / "dist" / "kiosked-ui"), help="output binary path")
     args = ap.parse_args()
-
-    device_dir = Path(args.device).resolve()
-    out = Path(args.output) if args.output else REPO_ROOT / "dist" / f"kiosked-ui-{device_dir.name}"
-    build_runtime(device_dir, args.arch, args.bun, out)
+    build_runtime(args.bun, Path(args.output))
 
 
 if __name__ == "__main__":

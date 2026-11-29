@@ -17,9 +17,9 @@ Layer 1: kiosked/ + devices/ boot.img patcher, adb probe tool, and per-tablet ha
 ## layout
 
 ```
-kiosked/           zero-dep Python CLI (probe, inspect, patch-boot, deploy, dev)
+kiosked/           zero-dep Python CLI (probe, inspect, patch-boot, deploy, dev, status)
 runtime/           Alpine boot glue, kernel <3.17 syscall shim, battery guardian, PocketJS ARMv7 build
-devices/           per-device configs (fb0, touch evdev, Wi-Fi and display bringup, pocket.host.json)
+devices/           per-device configs (fb0, touch evdev, Wi-Fi and display bringup)
 views/             the shell (clock, apps, settings, themes) and a demo panel
 tests/             python -m unittest discover tests
 ```
@@ -30,13 +30,20 @@ tests/             python -m unittest discover tests
 
 You need Python 3.10+, git, adb, [Bun](https://bun.sh/), Docker, a tool to dump and flash `boot.img`, and the [Alpine armv7 mini root filesystem](https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/armv7/alpine-minirootfs-3.21.3-armv7.tar.gz). Run the commands from a clone of this repository (`pip install -e .` adds a `kiosked` command).
 
-The shell is laid out for 960×540, the Alcatel I213's screen. Other screen sizes are not supported yet.
+**Will your tablet work?** It needs:
+
+- a 32-bit ARMv7 CPU, or a 64-bit one that still runs 32-bit programs (a 32-bit-capable kernel);
+- an unlocked bootloader or another way to flash `boot.img`;
+- a `boot.img` in the original format (not header version 1 or later), with a gzip ramdisk that contains `init.rc`;
+- a framebuffer (`/dev/fb0` or `/dev/graphics/fb0`) of at least 960×540 in landscape. Larger screens show the shell centred with a black border.
+
+Only the Alcatel I213 has run kiosked on real hardware.
 
 1. **Probe your tablet over ADB** (on stock Android, before flashing anything):
    ```sh
    python -m kiosked probe -o devices/my-tablet
    ```
-   This detects the SoC, architecture, framebuffer resolution, touchscreen `/dev/input/event*`, backlight, and battery sysfs paths and writes a draft `device.conf` + `pocket.host.json`.
+   This checks the CPU, reads the screen size, touchscreen, backlight, battery and time zone, writes a draft `device.conf`, and lists what to check by hand. The steps below use `devices/alcatel-i213`; use your own folder.
 
 2. **Patch and flash `boot.img`**:
    Dump your stock `boot.img` (`mtkclient`, `fastboot`, `heimdall`, etc.), patch the ramdisk, and flash it back:
@@ -46,9 +53,9 @@ The shell is laid out for 960×540, the Alcatel I213's screen. Other screen size
    ```
    The patched image starts kiosked on every boot and lets anyone with the USB cable get root.
 
-3. **Build the static PocketJS UI binary** (uses Docker `messense/cargo-zigbuild` + Bun):
+3. **Build the static PocketJS UI binary** (uses Docker `messense/cargo-zigbuild` + Bun; the same binary serves every tablet):
    ```sh
-   python runtime/pocketjs/build.py --device devices/alcatel-i213
+   python runtime/pocketjs/build.py
    ```
 
 4. **Deploy**:
@@ -64,7 +71,13 @@ The shell is laid out for 960×540, the Alcatel I213's screen. Other screen size
 
    Deploying again keeps saved Wi-Fi networks, SSH keys and settings, and the shell's settings. Everything else in the Linux system is replaced, including packages you added.
 
-5. **Iterate on the shell live**:
+5. **Check it**, with the tablet on USB:
+   ```sh
+   python -m kiosked status
+   ```
+   It shows whether the boot service, Linux, Wi-Fi, SSH and the shell are up, and prints the end of the boot log if not.
+
+6. **Iterate on the shell live**:
    Edit `views/shell/`, then compile and push it straight to the tablet (over ADB or Wi-Fi SSH). A push over ADB lasts until the next reboot.
    ```sh
    python -m kiosked dev views/shell -d devices/alcatel-i213
@@ -87,7 +100,17 @@ To write your own, add a folder under `views/shell/themes/`; the contract is in 
 
 ## adding a device
 
-Run `python -m kiosked probe -o devices/<vendor-model>` to generate `device.conf` and `pocket.host.json`, then add an optional `wifi.sh` if your SoC needs vendor blobs to spawn `wlan0`, and an optional `display.sh` if the panel stays on the boot logo. See [devices/alcatel-i213/](devices/alcatel-i213/) for a working MediaTek MT8127 example.
+A device is a folder in `devices/`:
+
+| file | needed | what it is |
+|---|---|---|
+| `device.conf` | yes | written by `probe`. Check `FB_ROTATE` (0, 90, 180, 270), `TOUCH_DEV`, `TZ` |
+| `wifi.sh` | if `wlan0` never appears | loads firmware or drivers, as Android did |
+| `display.sh` | if the screen stays on the boot logo | wakes the panel before the UI draws |
+
+**Battery:** `probe` leaves `BAT_CHARGE_PAUSE` unset, so nothing limits charging. A wall panel held at 100 % can swell its battery. Find the file that pauses charging on your tablet, test it, and set it; the limiter then keeps the charge between 45 and 55 %.
+
+[devices/alcatel-i213/](devices/alcatel-i213/) is a working MediaTek MT8127 example. `EXTRA_DISABLE` in its `device.conf` lists vendor services that `patch-boot` turns off.
 
 ## recovery
 

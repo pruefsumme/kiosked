@@ -1,5 +1,9 @@
-"""Boot, install, Wi-Fi and deploy checks that need no tablet: python -m unittest discover tests"""
+"""Boot image, install, Wi-Fi, probe, status and deploy checks that need no tablet: python -m unittest discover tests"""
+import argparse
+import contextlib
 import gzip
+import io
+import json
 from pathlib import Path
 import re
 import shutil
@@ -10,7 +14,7 @@ import unittest
 from unittest import mock
 
 from kiosked import cli
-from kiosked.bootimg import unpack_bootimg
+from kiosked.bootimg import pack_bootimg, unpack_bootimg
 from kiosked.cpio import CpioEntry, read_cpio, write_cpio
 from kiosked.patch import REPO_ROOT, patch_boot_bytes
 
@@ -23,6 +27,104 @@ def script(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     path.chmod(0o755)
+
+
+def boot_image(names=("init.rc",), field40=0, extra=b"") -> bytes:
+    """A minimal original-format boot.img. `extra` follows the ramdisk as a device tree."""
+    ramdisk = gzip.compress(write_cpio([CpioEntry(n, 0o100750, data=b"on early-init\n") for n in names]))
+    header = bytearray(2048)
+    header[:8] = b"ANDROID!"
+    struct.pack_into("<10I", header, 8, 1, 0, len(ramdisk), 0, 0, 0, 0, 2048, field40 or len(extra), 0)
+    pad = lambda blob: blob + b"\0" * (-len(blob) % 2048)
+    return bytes(header) + pad(b"K") + pad(ramdisk) + pad(extra)
+
+
+class BootImg(unittest.TestCase):
+    def test_device_tree_survives_patching(self):
+        dtb = b"QCDT" + b"D" * 3000
+        patched = patch_boot_bytes(boot_image(extra=dtb))
+        self.assertEqual(unpack_bootimg(patched).dt_raw, dtb)
+        self.assertEqual(struct.unpack_from("<I", patched, 40)[0], len(dtb))
+        self.assertEqual(pack_bootimg(unpack_bootimg(patched)), patched)
+
+    def test_patching_twice_changes_nothing_more(self):
+        once = patch_boot_bytes(boot_image())
+        self.assertEqual(patch_boot_bytes(once), once)
+
+    def test_images_it_cannot_rebuild_are_refused(self):
+        for image, message in (
+            (boot_image(names=("default.prop",)), "no init.rc"),
+            (boot_image(field40=2), "header version 2"),
+            (boot_image(extra=b"D" * 5000)[:-4096], "truncated"),
+        ):
+            with self.assertRaisesRegex(ValueError, message):
+                patch_boot_bytes(image)
+
+
+class Probe(unittest.TestCase):
+    TABLET = {
+        "getprop ro.product.cpu.abi": "armeabi-v7a",
+        "getprop ro.product.model": 'Tab "10" $(reboot)',
+        "getprop persist.sys.timezone": "Europe/Berlin",
+        "cat /sys/class/graphics/fb0/modes": "U:800x1280p-0",
+    }
+
+    def probe(self, **answers):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        tablet = {**self.TABLET, **answers}
+        args = argparse.Namespace(adb="adb", out=str(tmp / "dev"), force=False, rotate=None, size=None, tz=None)
+        with mock.patch.object(cli, "_adb_out", lambda _adb, _shell, command: tablet.get(command, "")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.cmd_probe(args)
+        return args, cli.parse_conf(tmp / "dev/device.conf")
+
+    @unittest.skipUnless(Path("/usr/share/zoneinfo/Europe/Berlin").is_file(), "no zone files")
+    def test_portrait_panel_gets_a_rotated_profile_that_is_safe_to_source(self):
+        args, conf = self.probe()
+        self.assertEqual(conf["FB_ROTATE"], "90")
+        self.assertEqual(conf["TZ"], "CET-1CEST,M3.5.0,M10.5.0/3")
+        self.assertEqual(conf["NAME"], "Tab 10 (reboot)")
+        self.assertNotIn("BAT_CHARGE_PAUSE", conf)
+        with self.assertRaisesRegex(SystemExit, "--force"):
+            with mock.patch.object(cli, "_adb_out", lambda *_: "armeabi-v7a"):
+                cli.cmd_probe(args)
+
+    def test_cpus_that_cannot_run_it_are_refused(self):
+        for abi in ("x86", "armeabi", "arm64-v8a"):
+            with self.assertRaisesRegex(SystemExit, "unsupported CPU"):
+                self.probe(**{"getprop ro.product.cpu.abi": abi})
+        self.probe(**{"getprop ro.product.cpu.abi": "arm64-v8a",
+                      "getprop ro.product.cpu.abilist32": "armeabi-v7a,armeabi"})
+
+
+class Status(unittest.TestCase):
+    def status(self, report: str) -> str:
+        answers = {"echo ok": "ok", "getprop init.svc.kiosked_boot": "running",
+                   "cat /data/kiosked/boot.log 2>/dev/null": "last boot line"}
+        out = io.StringIO()
+        with mock.patch.object(cli, "_adb_out", lambda _adb, _shell, command: answers.get(command, "")), \
+                mock.patch.object(cli, "_run_chroot_shell", return_value=report), contextlib.redirect_stdout(out):
+            try:
+                cli.cmd_status(argparse.Namespace(adb="adb"))
+            except SystemExit as e:
+                print(f"exit {e.code}")
+        return out.getvalue()
+
+    def test_healthy_and_broken(self):
+        healthy = self.status("linux=running\nkioskd=running\nshell=running\nwifi=COMPLETED\nip=10.0.0.5\n")
+        self.assertIn("COMPLETED 10.0.0.5", healthy)
+        self.assertNotIn("exit", healthy)
+        broken = self.status("")
+        self.assertIn("not reachable", broken)
+        self.assertIn("last boot line", broken)
+        self.assertIn("exit 1", broken)
+
+
+class Layout(unittest.TestCase):
+    def test_probe_warns_about_the_size_the_runtime_is_built_for(self):
+        profile = json.loads((REPO_ROOT / "runtime/pocketjs/pocket.host.json").read_text())
+        self.assertEqual(tuple(profile["panel"]["primary"]), cli.LAYOUT)
 
 
 class InitRc(unittest.TestCase):

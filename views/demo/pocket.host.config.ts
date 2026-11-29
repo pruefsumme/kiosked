@@ -1,7 +1,7 @@
 import { defineHostConfig } from "@pocketjs/framework/host-config";
 
 export default defineHostConfig({
-  hosts: ["../../devices/alcatel-i213/pocket.host.json"],
+  hosts: ["../../runtime/pocketjs/pocket.host.json"],
   app: {
     id: "dev.kiosked.panel",
     title: "Kiosked Studio Panel",

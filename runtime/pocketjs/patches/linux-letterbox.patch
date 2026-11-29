@@ -1,0 +1,272 @@
+diff --git a/platforms/linux/evdev/src/lib.rs b/platforms/linux/evdev/src/lib.rs
+index cf2b1cd..ed5b34a 100644
+--- a/platforms/linux/evdev/src/lib.rs
++++ b/platforms/linux/evdev/src/lib.rs
+@@ -104,6 +104,8 @@ impl Default for State {
+ }
+ pub struct Decoder {
+     extent: [u32; 2],
++    /// kiosked: the whole panel the touch ranges cover; `extent` is centred on it.
++    panel: [u32; 2],
+     ranges: [AxisRange; 2],
+     first: u32,
+     count: u32,
+@@ -144,6 +146,7 @@ impl Decoder {
+         }
+         Ok(Self {
+             extent,
++            panel: extent,
+             ranges,
+             first,
+             count,
+@@ -304,6 +307,18 @@ impl Decoder {
+         }
+         self.surface = surface;
+         self.extent = extent;
++        self.panel = extent;
++        Ok(())
++    }
++    /// kiosked: the picture is centred on a panel of this size.
++    pub fn set_panel(&mut self, panel: [u32; 2]) -> io::Result<()> {
++        if panel[0] < self.extent[0] || panel[1] < self.extent[1] {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "panel is smaller than the layout",
++            ));
++        }
++        self.panel = panel;
+         Ok(())
+     }
+     pub fn disconnect(&mut self) {
+@@ -408,7 +423,13 @@ impl Decoder {
+             });
+         }
+         let rot = current_rotation();
+-        let (lw, lh) = (self.extent[0], self.extent[1]);
++        let (lw, lh) = (self.panel[0], self.panel[1]);
++        // kiosked: panel to picture coordinates; a touch in the border counts as its edge
++        let extent = self.extent;
++        let inside = |value: f32, axis: usize| {
++            (value - ((self.panel[axis] - extent[axis]) / 2) as f32)
++                .clamp(0.0, extent[axis].saturating_sub(1) as f32)
++        };
+         for touch in &self.published.touches {
+             if let Some(id) = touch.id {
+                 let (x, y) = match rot {
+@@ -432,8 +453,8 @@ impl Decoder {
+                 frame.contacts.push(Contact {
+                     surface: self.surface,
+                     id,
+-                    x,
+-                    y,
++                    x: inside(x, 0),
++                    y: inside(y, 1),
+                     cancelled: false,
+                 });
+             }
+@@ -587,6 +608,20 @@ mod tests {
+         assert!(d.set_surface(0, [0, 384]).is_err());
+     }
+     #[test]
++    fn touches_follow_a_picture_centred_on_a_larger_panel() {
++        let range = AxisRange { min: 0, max: 99 };
++        let mut d = Decoder::new([60, 40], [range; 2], 0, 1).unwrap();
++        d.set_panel([100, 100]).unwrap();
++        d.event(3, 57, 4);
++        for (raw, expected) in [((20, 30), (0.0, 0.0)), ((50, 50), (30.0, 20.0)), ((0, 99), (0.0, 39.0))] {
++            d.event(3, 53, raw.0);
++            d.event(3, 54, raw.1);
++            let f = report(&mut d);
++            assert_eq!((f.contacts[0].x, f.contacts[0].y), expected);
++        }
++        assert!(d.set_panel([59, 100]).is_err());
++    }
++    #[test]
+     fn packets_are_atomic_and_alias_keys_stay_pressed() {
+         let mut d = decoder();
+         d.event(1, 44, 1);
+diff --git a/platforms/linux/evdev/src/native.rs b/platforms/linux/evdev/src/native.rs
+index 0cb8da5..c27ff95 100644
+--- a/platforms/linux/evdev/src/native.rs
++++ b/platforms/linux/evdev/src/native.rs
+@@ -135,6 +135,10 @@ impl Evdev {
+     pub fn set_surface(&mut self, surface: u32, extent: [u32; 2]) -> io::Result<()> {
+         self.decoder.set_surface(surface, extent)
+     }
++    /// kiosked: the picture is centred on a panel of this size.
++    pub fn set_panel(&mut self, panel: [u32; 2]) -> io::Result<()> {
++        self.decoder.set_panel(panel)
++    }
+     /// Replaces the default key table for this device (see Decoder::set_keymap).
+     pub fn set_keymap(&mut self, keymap: &[(u16, u32)]) {
+         self.decoder.set_keymap(keymap);
+diff --git a/platforms/linux/fbdev/src/lib.rs b/platforms/linux/fbdev/src/lib.rs
+index 33c6064..c9cb525 100644
+--- a/platforms/linux/fbdev/src/lib.rs
++++ b/platforms/linux/fbdev/src/lib.rs
+@@ -201,6 +201,8 @@ pub struct Framebuffer<S: FrameStore> {
+     pending: Option<u64>,
+     acquired: bool,
+     partial_refresh: bool,
++    /// kiosked: a logical size smaller than the panel, shown centred.
++    view: Option<(u32, u32)>,
+ }
+ impl<S: FrameStore> Framebuffer<S> {
+     pub fn new(mut store: S, geometry: Geometry) -> io::Result<Self> {
+@@ -236,6 +238,7 @@ impl<S: FrameStore> Framebuffer<S> {
+             pending: None,
+             acquired: false,
+             partial_refresh: false,
++            view: None,
+         })
+     }
+     pub fn set_rotate(&mut self, degrees: u32) {
+@@ -276,12 +279,28 @@ impl<S: FrameStore> Framebuffer<S> {
+         }
+     }
+     fn logical_size(&self) -> (u32, u32) {
++        self.view.unwrap_or_else(|| self.panel_size())
++    }
++    /// The whole panel, as the picture sees it after rotation.
++    pub fn panel_size(&self) -> (u32, u32) {
+         if self.rotate == 90 || self.rotate == 270 {
+             (self.geometry.height, self.geometry.width)
+         } else {
+             (self.geometry.width, self.geometry.height)
+         }
+     }
++    /// kiosked: show a `size` picture centred on a panel at least that large.
++    /// The border is blacked out once and never drawn again. Set the rotation first.
++    pub fn set_view(&mut self, size: [u32; 2]) -> io::Result<()> {
++        let (width, height) = self.panel_size();
++        if size.contains(&0) || size[0] > width || size[1] > height {
++            return Err(invalid("display is smaller than the layout"));
++        }
++        self.view = Some((size[0], size[1]));
++        let length = self.geometry.mapping_bytes;
++        self.store.bytes_mut()[..length].fill(0);
++        Ok(())
++    }
+     /// Report partial refresh: the presenter then draws and flushes only the
+     /// regions that changed. The staging frame is retained, so this holds
+     /// while no other process writes the framebuffer.
+@@ -354,11 +373,16 @@ impl<S: FrameStore> DisplayOutput for Framebuffer<S> {
+         let fast_pack = self.fast_pack;
+         let pixel_bytes = geometry.bits_per_pixel as usize / 8;
+         let nbufs = self.store.buffer_count();
+-        let y_base = if nbufs >= 2 {
+-            (self.store.back_buffer_index() * geometry.height) as usize
+-        } else {
+-            geometry.y_offset as usize
+-        };
++        // kiosked: where a centred view starts on the panel, in panel pixels
++        let (view_x, view_y) = if rotate == 90 || rotate == 270 { (lh, lw) } else { (lw, lh) };
++        let inset_x = (geometry.width.saturating_sub(view_x) / 2) as usize;
++        let inset_y = (geometry.height.saturating_sub(view_y) / 2) as usize;
++        let y_base = inset_y
++            + if nbufs >= 2 {
++                (self.store.back_buffer_index() * geometry.height) as usize
++            } else {
++                geometry.y_offset as usize
++            };
+ 
+         let mut blit_rects: Vec<Rect> = Vec::with_capacity(regions.len() + self.prev_damage.len());
+         if self.full_sync_remaining > 0 {
+@@ -387,7 +411,7 @@ impl<S: FrameStore> DisplayOutput for Framebuffer<S> {
+         let row_buf = &mut self.row_buf;
+         let lw_us = lw as usize;
+         let lh_us = lh as usize;
+-        let x_off = geometry.x_offset as usize;
++        let x_off = geometry.x_offset as usize + inset_x;
+         let stride = geometry.stride;
+ 
+         match fast_pack {
+@@ -564,6 +588,48 @@ mod tests {
+         assert!(display.wait(token).is_err());
+     }
+     #[test]
++    fn a_smaller_view_is_centred_on_a_black_panel_at_every_rotation() {
++        // 6x4 panel, 32 bpp. A view's top left pixel must land inside the centred rectangle.
++        let panel = || Geometry {
++            width: 6,
++            height: 4,
++            x_offset: 0,
++            y_offset: 0,
++            stride: 24,
++            mapping_bytes: 96,
++            bits_per_pixel: 32,
++            red: Channel { offset: 16, bits: 8 },
++            green: Channel { offset: 8, bits: 8 },
++            blue: Channel { offset: 0, bits: 8 },
++            alpha: Channel { offset: 24, bits: 8 },
++        };
++        // rotation, view, expected (column, row) of the view's top left pixel
++        for (rotate, view, at) in [
++            (0, [4, 2], (1, 1)),
++            (90, [2, 4], (4, 1)),
++            (180, [4, 2], (4, 2)),
++            (270, [2, 4], (1, 2)),
++        ] {
++            let mut display = Framebuffer::new(vec![0xa5; 96], panel()).unwrap();
++            display.set_rotate(rotate);
++            display.set_view(view).unwrap();
++            let descriptor = display.descriptor();
++            assert_eq!([descriptor.width, descriptor.height], view);
++            let region = Rect::new(0, 0, 1, 1);
++            let Target::CpuVisible(mut surface) = display.acquire(region).unwrap() else {
++                panic!()
++            };
++            surface.pixels_mut()[..4].copy_from_slice(&[1, 2, 3, 255]);
++            display.flush(&[region]).unwrap();
++            let lit: Vec<usize> = (0..24)
++                .filter(|pixel| display.storage()[pixel * 4..pixel * 4 + 4] != [0; 4])
++                .collect();
++            assert_eq!(lit, [at.1 * 6 + at.0], "rotation {rotate}");
++        }
++        let mut display = Framebuffer::new(vec![0; 96], panel()).unwrap();
++        assert!(display.set_view([7, 4]).is_err());
++    }
++    #[test]
+     fn partial_refresh_is_reported_once_set() {
+         let mut display = Framebuffer::new(vec![0; 30], geometry()).unwrap();
+         assert!(!display.descriptor().partial_refresh);
+diff --git a/programs/linux-kms/src/main.rs b/programs/linux-kms/src/main.rs
+index bd5076e..b8a7690 100644
+--- a/programs/linux-kms/src/main.rs
++++ b/programs/linux-kms/src/main.rs
+@@ -194,6 +194,8 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
+     } else {
+         #[cfg(target_os = "linux")]
+         {
++            // kiosked: a framebuffer larger than the layout shows it centred
++            let mut panel = size;
+             match pocket_linux_drm::open(
+                 options.card.unwrap_or_else(|| "/dev/dri/card0".into()),
+                 size,
+@@ -204,8 +206,10 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
+                 }
+                 Err(drm) => {
+                     eprintln!("DRM unavailable ({drm}); trying framebuffer");
+-                    let display =
++                    let mut display =
+                         pocket_linux_fbdev::open(options.fb.unwrap_or_else(|| "/dev/fb0".into()))?;
++                    panel = display.panel_size().into();
++                    display.set_view(size)?;
+                     register(&mut runtime, display, size, renderer)?;
+                     eprintln!("display: fbdev (timer pacing)");
+                 }
+@@ -228,12 +232,13 @@ fn run(options: Options) -> Result<(), Box<dyn Error>> {
+                 return Err(error("at most 16 evdev sources are supported").into());
+             }
+             for (index, path) in inputs.iter().enumerate() {
+-                let device = pocket_linux_evdev::Evdev::open(
++                let mut device = pocket_linux_evdev::Evdev::open(
+                     path,
+                     profile.logical_viewports[0],
+                     index as u32 * 16,
+                     16,
+                 )?;
++                device.set_panel(panel)?;
+                 runtime.add_input_source(Box::new(device)).map_err(error)?;
+             }
+         }

@@ -21,7 +21,7 @@ for (const [id, t] of Object.entries<ThemeFonts>(THEME_FONTS)) {
 }
 
 export default defineHostConfig({
-  hosts: ["../../devices/alcatel-i213/pocket.host.json"],
+  hosts: ["../../runtime/pocketjs/pocket.host.json"],
   app: {
     id: "dev.kiosked.shell",
     title: "Kiosked",
